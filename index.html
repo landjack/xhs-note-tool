@@ -145,6 +145,8 @@ textarea::placeholder,input::placeholder{color:#B0B0B6}
 
 /* 正文 */
 .body-tools{display:flex;gap:8px;margin-top:10px}
+.body-opts .field-label{margin-top:14px}
+.body-opts .chips{margin-top:6px}
 .collapsed{display:none}
 
 /* 底部停靠栏（操作按钮 + AI Key 抽屉） */
@@ -423,6 +425,24 @@ textarea::placeholder,input::placeholder{color:#B0B0B6}
         <button class="link-btn" id="toggleBody">展开</button></div>
       <div id="bodyArea" class="collapsed">
         <textarea id="bodyInput" rows="9" placeholder="不写也行，只发标题一样的笔记很多。需要的话可以让它先给一版，你在这上面改。"></textarea>
+
+        <div class="body-opts">
+          <div class="field-label"><span>文案风格</span><span class="opt" id="styleHint">结论先行，只留有用信息</span></div>
+          <div class="chips" id="styleChips">
+            <button class="chip on" data-style="brief">简单扼要</button>
+            <button class="chip" data-style="talk">口语真实</button>
+            <button class="chip" data-style="list">干货清单</button>
+            <button class="chip" data-style="story">走心叙述</button>
+          </div>
+
+          <div class="field-label"><span>字数上限</span><span class="opt" id="lenHint">AI 会压在这个数以内</span></div>
+          <div class="chips" id="lenChips">
+            <button class="chip" data-len="50">50 字内</button>
+            <button class="chip on" data-len="100">100 字内</button>
+            <button class="chip" data-len="200">200 字内</button>
+          </div>
+        </div>
+
         <div class="body-tools">
           <button class="btn-ghost" id="genBodyBtn" style="flex:1;justify-content:center">帮我写一版正文</button>
         </div>
@@ -617,13 +637,41 @@ const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 const len = (s) => [...s].length;
 const MAX_FOCUS = 3;
 
+/* ============ 正文风格 ============ */
+const BODY_STYLES = {
+  brief: {
+    label: '简单扼要',
+    hint: '结论先行，只留有用信息',
+    prompt: '简单扼要：结论先行，只给最有用的信息；不铺垫、不客套、不用形容词，一句话说一件事'
+  },
+  talk: {
+    label: '口语真实',
+    hint: '像跟朋友聊天，有自嘲有碎碎念',
+    prompt: '口语真实：像跟朋友当面聊天，可以有自嘲和碎碎念，句子短，允许一点不完美'
+  },
+  list: {
+    label: '干货清单',
+    hint: '分点罗列，信息密度高',
+    prompt: '干货清单：分点罗列，信息密度高，每点一句话说清，点与点之间不重复'
+  },
+  story: {
+    label: '走心叙述',
+    hint: '有场景有小情绪，但不矫情',
+    prompt: '走心叙述：有一个具体场景和小情绪，节奏慢一点，但不要矫情、不要抒情长句'
+  }
+};
+
+const LEN_OPTIONS = [50, 100, 200];
+
 /* ============ 状态 ============ */
 const state = {
   img: 'assets/cover-clean.jpg',
   focus: [],
   titles: [],
   selected: -1,
-  body: ''
+  body: '',
+  style: 'brief',
+  len: 100
 };
 
 const $ = (id) => document.getElementById(id);
@@ -754,25 +802,70 @@ function renderCandidates(note) {
 }
 
 /* ============ 本地公式：正文 ============ */
+function trimTo(text, limit) {
+  if (!limit) return text;
+  if (len(text.replace(/\s+/g, '')) <= limit) return text;
+
+  let out = '';
+  let n = 0;
+  for (const ch of text) {
+    out += ch;
+    if (!/\s/.test(ch)) n++;
+    if (n >= limit) break;
+  }
+
+  const cut = Math.max(out.lastIndexOf('。'), out.lastIndexOf('！'), out.lastIndexOf('？'), out.lastIndexOf('\n'));
+  if (cut > 0 && cut > out.length - 14) return out.slice(0, cut + 1).replace(/\n+$/, '');
+
+  const chars = [...out.replace(/[，、：；\s]+$/, '')];
+  while (chars.length >= limit) chars.pop();
+  return chars.join('') + '…';
+}
+
+function localBodyText(c, r) {
+  const k = state.style;
+
+  if (k === 'brief') {
+    return [c.obj + '就看三点：', '', '1 ' + r[0], '2 ' + r[1], '3 ' + r[2]].join('\n');
+  }
+  if (k === 'list') {
+    return [
+      c.obj + '怎么挑，直接上干货：',
+      '',
+      '· ' + r[0],
+      '· ' + r[1],
+      '· ' + r[2],
+      '',
+      '别' + c.wrong + '，基本不会踩大坑。'
+    ].join('\n');
+  }
+  if (k === 'story') {
+    return [
+      '第一次认真挑' + c.obj + '，我' + c.wrong + '，结果' + c.pain + '。',
+      '',
+      '后来慢慢摸出门道：' + r[0] + '，' + r[1] + '，' + r[2] + '。',
+      '',
+      '现在这套用顺手了，' + c.gain + '。',
+      '',
+      '你们手上那把用得怎么样？'
+    ].join('\n');
+  }
+  return [
+    '被问最多的就是' + c.obj + '怎么挑。',
+    '',
+    '最早我' + c.wrong + '，结果' + c.pain + '。',
+    '',
+    '后来理清顺序：' + r[0] + '，' + r[1] + '，' + r[2] + '。',
+    '',
+    '按这个来，' + c.gain + '。'
+  ].join('\n');
+}
+
 function generateBody() {
   const c = buildContext($('topic').value);
-  const r = [...WORDS.right].sort(() => Math.random() - 0.5).slice(0, 3);
-  const lines = [
-    '被问最多的，就是' + c.obj + '到底怎么选。',
-    '',
-    '说实话我一开始也' + c.wrong + '，结果就是' + c.pain + '。',
-    '',
-    '后来把顺序理清楚了，其实就三点：',
-    '',
-    '1 / ' + r[0],
-    '2 / ' + r[1],
-    '3 / ' + r[2],
-    '',
-    '按这个来，' + c.gain + '，真不难。',
-    '',
-    '有拿不准的，评论区发图，我帮你看。'
-  ];
-  els.bodyInput.value = lines.join('\n');
+  const cnt = state.len <= 50 ? 2 : 3;
+  const r = [...WORDS.right].sort(() => Math.random() - 0.5).slice(0, cnt);
+  els.bodyInput.value = trimTo(localBodyText(c, r), state.len);
   applyBody();
   saveDraft();
 }
@@ -911,6 +1004,13 @@ function titlesPrompt(topic) {
 }
 
 function bodyPrompt(topic) {
+  const st = BODY_STYLES[state.style] || BODY_STYLES.brief;
+  const L = state.len;
+  const paraRule = L <= 50
+    ? '整篇合成 1 段（最多 2 段），不空行、不分点'
+    : (L <= 100 ? '分 2 到 3 段，段与段之间空一行' : '分 3 到 4 段，段与段之间空一行');
+  const emojiRule = L <= 50 ? '最多 1 个 emoji，也可以不用' : '最多 3 个 emoji';
+
   return [
     {
       role: 'system',
@@ -921,18 +1021,21 @@ function bodyPrompt(topic) {
       content:
         '【标题】' + (els.curTitle.value.trim() || topic) + '\n' +
         '【主题】' + topic + '\n' +
-        '【本次主打】' + focusText() + '\n\n' +
-        '写一篇小红书笔记正文，300 到 450 字。\n\n' +
-        '要求：\n' +
-        '1. 第一句就是钩子，直接进场景或结论，不要「大家好」「今天来分享」\n' +
-        '2. 分 3 到 4 段，每段 2 到 4 句，段与段之间空一行\n' +
-        '3. 要有具体细节：手感、声音、水线、价格区间、用起来哪里爽哪里别扭，允许说缺点\n' +
-        '4. 口语，短句为主，不要形容词堆砌，别用「精致」「治愈」这类空词\n' +
-        '5. 结尾一句轻互动，引导评论；不要「点赞收藏关注」\n' +
-        '6. 不用 # 话题标签，最多 3 个 emoji\n' +
-        '7. 不要复述标题\n\n' +
+        '【本次主打】' + focusText() + '\n' +
+        '【字数上限】' + L + ' 字（含标点）\n' +
+        '【文案风格】' + st.label + ' —— ' + st.prompt + '\n\n' +
+        '写一篇小红书笔记正文。\n\n' +
+        '硬性要求：\n' +
+        '1. 正文总字数（含标点、emoji）必须不超过 ' + L + ' 字，超一个字都算不合格，宁可少写\n' +
+        '2. ' + paraRule + '\n' +
+        '3. 第一句就是钩子，直接进场景或结论，不要「大家好」「今天来分享」\n' +
+        '4. 要有具体细节：手感、声音、水线、价格区间、用起来哪里爽哪里别扭，允许说缺点\n' +
+        '5. 句子短，不堆形容词，别用「精致」「治愈」「氛围感」这类空词\n' +
+        '6. 结尾一句轻互动，引导评论；不要「点赞收藏关注」\n' +
+        '7. 不用 # 话题标签，' + emojiRule + '\n' +
+        '8. 不要复述标题，不要写「标题：」这类前缀\n\n' +
         '只输出这个 JSON（段落之间用 \\n\\n 分隔）：\n' +
-        '{"body":"第一段\\n\\n第二段\\n\\n第三段"}'
+        '{"body":"正文内容"}'
     }
   ];
 }
@@ -960,14 +1063,14 @@ function setKeyState() {
   badge.title = ok ? AI.model + ' · ' + maskKey(AI.key) : '填上自己的 Key 才会真生成';
 
   $('genBtnText').textContent = ok ? 'AI 生成爆款标题' : '生成爆款标题';
-  $('genBodyBtn').textContent = ok ? '让 AI 写一版正文' : '帮我写一版正文';
+  syncBodyOpts();
 }
 
-function openKeyPanel(open) {
+function openKeyPanel(open, grab) {
   $('keyPanel').classList.toggle('open', !!open);
   if (open) {
     $('keyInput').value = AI.key;
-    setTimeout(() => $('keyInput').focus(), 60);
+    if (grab !== false) setTimeout(() => $('keyInput').focus(), 60);
   }
 }
 
@@ -992,7 +1095,7 @@ async function genTitlesFlow() {
   if (!hasKey()) {
     generateTitles();
     els.candLabel.textContent = '本地公式生成 · 填上 Key 后由 AI 写';
-    openKeyPanel(true);
+    openKeyPanel(true, false);
     toast('还没有 Key，先用本地公式出了一批');
     return;
   }
@@ -1020,7 +1123,7 @@ async function genTitlesFlow() {
     toast(errText(e));
     generateTitles();
     els.candLabel.textContent = 'AI 没成功，先用本地公式顶上';
-    if (/Key|401|402/.test((e && e.message) || '')) openKeyPanel(true);
+    if (/Key|401|402/.test((e && e.message) || '')) openKeyPanel(true, false);
   } finally {
     setBusy(false);
   }
@@ -1040,7 +1143,7 @@ async function genBodyFlow() {
 
   if (!hasKey()) {
     generateBody();
-    openKeyPanel(true);
+    openKeyPanel(true, false);
     toast('还没有 Key，先用模板写了一版');
     return;
   }
@@ -1059,15 +1162,19 @@ async function genBodyFlow() {
     $('bodyArea').classList.remove('collapsed');
     $('toggleBody').textContent = '收起';
     saveDraft();
-    toast('正文写好了，' + len(body) + ' 字');
+
+    const n = len(body.replace(/\s+/g, ''));
+    toast(n > state.len
+      ? '写好了但超了 ' + (n - state.len) + ' 字（共 ' + n + '），删两句就行'
+      : '正文写好了，' + n + ' 字 / 上限 ' + state.len);
   } catch (e) {
     toast(errText(e));
     generateBody();
-    if (/Key|401|402/.test((e && e.message) || '')) openKeyPanel(true);
+    if (/Key|401|402/.test((e && e.message) || '')) openKeyPanel(true, false);
   } finally {
     aiBusy = false;
     btn.disabled = false;
-    btn.textContent = hasKey() ? '让 AI 写一版正文' : '帮我写一版正文';
+    syncBodyOpts();
   }
 }
 
@@ -1176,6 +1283,42 @@ $('customFocus').addEventListener('keydown', (e) => {
   toast('已加上「' + v + '」');
 });
 
+/* ============ 正文风格 / 字数 ============ */
+function syncBodyOpts() {
+  const st = BODY_STYLES[state.style] || BODY_STYLES.brief;
+
+  document.querySelectorAll('#styleChips .chip').forEach((c) => {
+    c.classList.toggle('on', c.dataset.style === state.style);
+  });
+  document.querySelectorAll('#lenChips .chip').forEach((c) => {
+    c.classList.toggle('on', Number(c.dataset.len) === state.len);
+  });
+
+  $('styleHint').textContent = st.hint;
+  $('lenHint').textContent = 'AI 会压在这个数以内';
+  $('genBodyBtn').textContent =
+    (hasKey() ? 'AI 写正文' : '写正文') + '（' + st.label + ' · ' + state.len + ' 字内）';
+}
+
+$('styleChips').addEventListener('click', (e) => {
+  const c = e.target.closest('.chip');
+  if (!c || !c.dataset.style) return;
+  state.style = c.dataset.style;
+  syncBodyOpts();
+  saveDraft();
+});
+
+$('lenChips').addEventListener('click', (e) => {
+  const c = e.target.closest('.chip');
+  if (!c || !c.dataset.len) return;
+  state.len = Number(c.dataset.len);
+  syncBodyOpts();
+  saveDraft();
+
+  const n = len(els.bodyInput.value.replace(/\s+/g, ''));
+  if (n > state.len) toast('现在正文 ' + n + ' 字，超过新上限 ' + state.len + '，重写或自己删两句');
+});
+
 /* ============ 草稿 ============ */
 function saveDraft() {
   try {
@@ -1183,7 +1326,9 @@ function saveDraft() {
       title: els.curTitle.value,
       body: els.bodyInput.value,
       topic: $('topic').value,
-      focus: state.focus
+      focus: state.focus,
+      style: state.style,
+      len: state.len
     }));
   } catch (e) {}
 }
@@ -1207,6 +1352,9 @@ function loadDraft() {
       });
       syncFocusChips();
     }
+
+    if (d.style && BODY_STYLES[d.style]) state.style = d.style;
+    if (LEN_OPTIONS.indexOf(Number(d.len)) >= 0) state.len = Number(d.len);
 
     if (d.body) {
       $('bodyArea').classList.remove('collapsed');
@@ -1294,6 +1442,7 @@ updateCount();
 applyTitle(els.curTitle.value.trim());
 applyBody();
 setKeyState();
+syncBodyOpts();
 
 if (els.curTitle.value.trim()) {
   els.candLabel.textContent = '上次留下的内容，点上面的按钮换一批';
